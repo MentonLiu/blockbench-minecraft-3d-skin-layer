@@ -127,7 +127,7 @@ describe('applyRegenerations', () => {
       runtime,
     );
 
-    expect(summary).toEqual({ replacedGroups: 1, removedCubes: 3, createdCubes: 2 });
+    expect(summary).toEqual({ replacedGroups: 1, removedCubes: 3, createdCubes: 2, createdMeshes: 0 });
     // 分组保留：origin（用户姿态）不被触碰，新方块成为其子级
     // the group is kept: its origin (user pose) is untouched, new cubes adopted
     expect(runtime.root).toContain(group);
@@ -152,7 +152,7 @@ describe('applyRegenerations', () => {
       { maxVoxels: 10_000, batchSize: 200 },
       runtime,
     );
-    expect(summary).toEqual({ replacedGroups: 1, removedCubes: 2, createdCubes: 0 });
+    expect(summary).toEqual({ replacedGroups: 1, removedCubes: 2, createdCubes: 0, createdMeshes: 0 });
     expect(runtime.root).toContain(group);
     expect(group.children).toHaveLength(0);
   });
@@ -170,7 +170,7 @@ describe('applyRegenerations', () => {
       runtime,
     );
 
-    expect(summary).toEqual({ replacedGroups: 0, removedCubes: 0, createdCubes: 0 });
+    expect(summary).toEqual({ replacedGroups: 0, removedCubes: 0, createdCubes: 0, createdMeshes: 0 });
     expect(runtime.snapshot()).toEqual(before);
     expect(runtime.beginCount).toBe(0);
     expect(runtime.finishCount).toBe(0);
@@ -252,7 +252,7 @@ describe('planRegenerations', () => {
 
     expect(outcome.plans).toEqual([]);
     expect(outcome.warnings).toContain('Body Layer: failed to read texture pixels (Error: canvas is unreadable)');
-    expect(summary).toEqual({ replacedGroups: 0, removedCubes: 0, createdCubes: 0 });
+    expect(summary).toEqual({ replacedGroups: 0, removedCubes: 0, createdCubes: 0, createdMeshes: 0 });
     expect(runtime.snapshot()).toEqual(before);
     expect(runtime.beginCount).toBe(0);
   });
@@ -313,7 +313,7 @@ describe('planRegenerations', () => {
     ]);
     const summary = await applyRegenerations(sources, outcome.plans, DEFAULT_OPTIONS, runtime);
 
-    expect(summary).toEqual({ replacedGroups: 2, removedCubes: 4, createdCubes: 64 });
+    expect(summary).toEqual({ replacedGroups: 2, removedCubes: 4, createdCubes: 64, createdMeshes: 0 });
     expect(sources[0].group.children).toHaveLength(64);
     expect(sources[1].group.children).toHaveLength(0);
     expect(sources[2].group.children).toEqual(skippedChildren);

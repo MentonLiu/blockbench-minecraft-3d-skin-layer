@@ -13,6 +13,10 @@ function toTargetModel(value: unknown, fallback: 'current' | 'copy'): 'current' 
   return value === 'copy' || value === 'current' ? value : fallback;
 }
 
+function toOutputGeometry(value: unknown, fallback: 'cubes' | 'mesh'): 'cubes' | 'mesh' {
+  return value === 'mesh' || value === 'cubes' ? value : fallback;
+}
+
 /** 只读取 UI 仍开放给用户调整的偏好；未知及旧工程参数会被忽略。 */
 export function normalizeGeneratorPreferences(raw: unknown): GeneratorPreferences {
   const source = asRecord(raw);
@@ -27,6 +31,7 @@ export function normalizeGeneratorPreferences(raw: unknown): GeneratorPreference
     ),
     targetModel: toTargetModel(source.targetModel, DEFAULT_OPTIONS.targetModel),
     includeTransparent: toBool(source.includeTransparent, DEFAULT_OPTIONS.includeTransparent),
+    outputGeometry: toOutputGeometry(source.outputGeometry, DEFAULT_OPTIONS.outputGeometry),
   };
 }
 

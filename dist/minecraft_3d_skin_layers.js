@@ -15,11 +15,17 @@
     processSelectedOnly: false,
     useUVToLocalWhenAvailable: false,
     targetModel: "current",
-    includeTransparent: false
+    includeTransparent: false,
+    outputGeometry: "cubes"
   };
   var VOXEL_STANDOFF = 1e-3;
   var FACE_EPSILON_STEP = 15e-4;
   var TEXEL_EPSILON = 0.01;
+
+  // src/domain/formatGates.ts
+  function meshModeGate(formatSupportsMeshes) {
+    return formatSupportsMeshes === true ? { available: true } : { available: false, reason: "format-no-mesh" };
+  }
 
   // src/scan/layerScanner.ts
   function isLayerCubeName(name) {
@@ -411,6 +417,12 @@
   function hasOpenProject() {
     return typeof Project !== "undefined" && !!Project;
   }
+  function currentMeshModeGate() {
+    if (typeof Format === "undefined" || !Format) {
+      return { available: false, reason: "format-no-mesh" };
+    }
+    return meshModeGate(Format.meshes);
+  }
   function onProjectEvent(event, listener) {
     const handle = Blockbench.on(event, () => listener());
     return {
@@ -746,6 +758,327 @@
     return { plans, warnings };
   }
 
+  // src/geometry/meshPlanner.ts
+  function slabPlanes(direction, rawFrom, rawTo, standoff, depth) {
+    switch (direction) {
+      case "north":
+        return { axis: 2, sign: -1, inner: rawFrom[2] - standoff, outer: rawFrom[2] - standoff - depth };
+      case "south":
+        return { axis: 2, sign: 1, inner: rawTo[2] + standoff, outer: rawTo[2] + standoff + depth };
+      case "east":
+        return { axis: 0, sign: 1, inner: rawTo[0] + standoff, outer: rawTo[0] + standoff + depth };
+      case "west":
+        return { axis: 0, sign: -1, inner: rawFrom[0] - standoff, outer: rawFrom[0] - standoff - depth };
+      case "up":
+        return { axis: 1, sign: 1, inner: rawTo[1] + standoff, outer: rawTo[1] + standoff + depth };
+      case "down":
+        return { axis: 1, sign: -1, inner: rawFrom[1] - standoff, outer: rawFrom[1] - standoff - depth };
+    }
+  }
+  function cornerUV(face, uv, mx, my) {
+    let pu;
+    let pv;
+    switch (face.rotation) {
+      case 90:
+        pu = my;
+        pv = 1 - mx;
+        break;
+      case 180:
+        pu = 1 - mx;
+        pv = 1 - my;
+        break;
+      case 270:
+        pu = 1 - my;
+        pv = mx;
+        break;
+      default:
+        pu = mx;
+        pv = my;
+    }
+    return [uv[0] + (uv[2] - uv[0]) * pu, uv[1] + (uv[3] - uv[1]) * pv];
+  }
+  function greedyRects(cols, rows, solid) {
+    const covered = Array.from({ length: rows }, () => new Array(cols).fill(false));
+    const rects = [];
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        if (covered[row][col] || !solid(col, row)) {
+          continue;
+        }
+        let c1 = col + 1;
+        while (c1 < cols && !covered[row][c1] && solid(c1, row)) {
+          c1++;
+        }
+        let r1 = row + 1;
+        grow: while (r1 < rows) {
+          for (let cc = col; cc < c1; cc++) {
+            if (covered[r1][cc] || !solid(cc, r1)) {
+              break grow;
+            }
+          }
+          r1++;
+        }
+        for (let rr = row; rr < r1; rr++) {
+          for (let cc = col; cc < c1; cc++) {
+            covered[rr][cc] = true;
+          }
+        }
+        rects.push({ c0: col, c1, r0: row, r1 });
+      }
+    }
+    return rects;
+  }
+  function axesNormal(axis, sign) {
+    const normal = [0, 0, 0];
+    normal[axis] = sign;
+    return normal;
+  }
+  function atPlane(point, planes, coord) {
+    const moved = [...point];
+    moved[planes.axis] = coord;
+    return moved;
+  }
+  function cross(a, b) {
+    return [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0]
+    ];
+  }
+  function dot(a, b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  }
+  function subtract(a, b) {
+    return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  }
+  function woundQuad(corners, uvs, desiredNormal) {
+    const ringNormal = cross(subtract(corners[1], corners[0]), subtract(corners[3], corners[0]));
+    if (dot(ringNormal, desiredNormal) >= 0) {
+      return { corners, uv: uvs };
+    }
+    return {
+      corners: [corners[0], corners[3], corners[2], corners[1]],
+      uv: [uvs[0], uvs[3], uvs[2], uvs[1]]
+    };
+  }
+  function faceAxes(direction, box) {
+    const uDir = subtract(facePoint(direction, box, 1, 0), facePoint(direction, box, 0, 0));
+    const vDir = subtract(facePoint(direction, box, 0, 1), facePoint(direction, box, 0, 0));
+    return { uDir, vDir };
+  }
+  function rectQuad(ctx, rect, cols, rows, atOuter) {
+    if (!atOuter && Math.abs(ctx.planes.outer - ctx.planes.inner) < 1e-9) {
+      return null;
+    }
+    const mx0 = rect.c0 / cols;
+    const mx1 = rect.c1 / cols;
+    const my0 = rect.r0 / rows;
+    const my1 = rect.r1 / rows;
+    const coord = atOuter ? ctx.planes.outer : ctx.planes.inner;
+    const corners = [
+      atPlane(facePoint(ctx.direction, ctx.faceBox, mx0, my0), ctx.planes, coord),
+      atPlane(facePoint(ctx.direction, ctx.faceBox, mx1, my0), ctx.planes, coord),
+      atPlane(facePoint(ctx.direction, ctx.faceBox, mx1, my1), ctx.planes, coord),
+      atPlane(facePoint(ctx.direction, ctx.faceBox, mx0, my1), ctx.planes, coord)
+    ];
+    const uvs = [
+      cornerUV(ctx.face, ctx.face.uv, mx0, my0),
+      cornerUV(ctx.face, ctx.face.uv, mx1, my0),
+      cornerUV(ctx.face, ctx.face.uv, mx1, my1),
+      cornerUV(ctx.face, ctx.face.uv, mx0, my1)
+    ];
+    const outward = axesNormal(ctx.planes.axis, ctx.planes.sign);
+    const desired = atOuter ? outward : axesNormal(ctx.planes.axis, ctx.planes.sign === 1 ? -1 : 1);
+    const wound = woundQuad(corners, uvs, desired);
+    return { corners: wound.corners, uv: wound.uv, textureKey: ctx.textureKey };
+  }
+  function wallQuad(ctx, side, col, row, runEnd, cols, rows) {
+    const signFlip = (value) => [-value[0], -value[1], -value[2]];
+    const at = (which, mx, my) => atPlane(
+      facePoint(ctx.direction, ctx.faceBox, mx, my),
+      ctx.planes,
+      which === "inner" ? ctx.planes.inner : ctx.planes.outer
+    );
+    let corners;
+    let uvs;
+    let desired;
+    const uv = (mx, my) => cornerUV(ctx.face, ctx.face.uv, mx, my);
+    switch (side) {
+      case "plusU": {
+        const plane = (col + 1) / cols;
+        const my0 = row / rows;
+        const my1 = (runEnd + 1) / rows;
+        corners = [at("inner", plane, my0), at("inner", plane, my1), at("outer", plane, my1), at("outer", plane, my0)];
+        uvs = [uv(col / cols, my0), uv(col / cols, my1), uv(plane, my1), uv(plane, my0)];
+        desired = ctx.axes.uDir;
+        break;
+      }
+      case "minusU": {
+        const plane = col / cols;
+        const my0 = row / rows;
+        const my1 = (runEnd + 1) / rows;
+        corners = [at("inner", plane, my0), at("inner", plane, my1), at("outer", plane, my1), at("outer", plane, my0)];
+        uvs = [uv((col + 1) / cols, my0), uv((col + 1) / cols, my1), uv(plane, my1), uv(plane, my0)];
+        desired = signFlip(ctx.axes.uDir);
+        break;
+      }
+      case "plusV": {
+        const plane = (row + 1) / rows;
+        const mx0 = col / cols;
+        const mx1 = (runEnd + 1) / cols;
+        corners = [at("inner", mx0, plane), at("inner", mx1, plane), at("outer", mx1, plane), at("outer", mx0, plane)];
+        uvs = [uv(mx0, row / rows), uv(mx1, row / rows), uv(mx1, plane), uv(mx0, plane)];
+        desired = ctx.axes.vDir;
+        break;
+      }
+      case "minusV": {
+        const plane = row / rows;
+        const mx0 = col / cols;
+        const mx1 = (runEnd + 1) / cols;
+        corners = [at("inner", mx0, plane), at("inner", mx1, plane), at("outer", mx1, plane), at("outer", mx0, plane)];
+        uvs = [uv(mx0, (row + 1) / rows), uv(mx1, (row + 1) / rows), uv(mx1, plane), uv(mx0, plane)];
+        desired = signFlip(ctx.axes.vDir);
+        break;
+      }
+    }
+    const wound = woundQuad(corners, uvs, desired);
+    return { corners: wound.corners, uv: wound.uv, textureKey: ctx.textureKey };
+  }
+  function wallRuns(cols, rows, solid) {
+    const runs = [];
+    const at = (col, row) => col >= 0 && col < cols && row >= 0 && row < rows && solid(col, row);
+    for (let col = 0; col < cols; col++) {
+      for (const side of ["plusU", "minusU"]) {
+        let row = 0;
+        while (row < rows) {
+          const hasWall = at(col, row) && !at(side === "plusU" ? col + 1 : col - 1, row);
+          if (!hasWall) {
+            row++;
+            continue;
+          }
+          let end = row;
+          while (end + 1 < rows && at(col, end + 1) && !at(side === "plusU" ? col + 1 : col - 1, end + 1)) {
+            end++;
+          }
+          runs.push({ side, col, row, end });
+          row = end + 1;
+        }
+      }
+    }
+    for (let row = 0; row < rows; row++) {
+      for (const side of ["plusV", "minusV"]) {
+        let col = 0;
+        while (col < cols) {
+          const hasWall = at(col, row) && !at(col, side === "plusV" ? row + 1 : row - 1);
+          if (!hasWall) {
+            col++;
+            continue;
+          }
+          let end = col;
+          while (end + 1 < cols && at(end + 1, row) && !at(end + 1, side === "plusV" ? row + 1 : row - 1)) {
+            end++;
+          }
+          runs.push({ side, col, row, end });
+          col = end + 1;
+        }
+      }
+    }
+    return runs;
+  }
+  function snapshotFace2(layer, direction) {
+    return layer.faces.find((face) => face.direction === direction);
+  }
+  function countPlanQuads(plans) {
+    return plans.reduce((sum, plan) => sum + (plan.mesh?.quads.length ?? 0), 0);
+  }
+  function buildMeshPlans(layers, textures, options) {
+    const warnings = [];
+    const plans = [];
+    layers.forEach((layer) => {
+      if (layer.to[0] <= layer.from[0] || layer.to[1] <= layer.from[1] || layer.to[2] <= layer.from[2]) {
+        warnings.push(`${layer.name}: cube has non-positive size, skipped`);
+        return;
+      }
+      const inflated = adjustedBox(layer.from, layer.to, layer.inflate, layer.stretch);
+      const quads = [];
+      let visiblePixels = 0;
+      for (const direction of FACE_DIRECTIONS) {
+        const face = snapshotFace2(layer, direction);
+        if (!face || !face.enabled) {
+          continue;
+        }
+        const texture = face.textureKey !== null ? textures.get(face.textureKey) : void 0;
+        if (!texture) {
+          warnings.push(`${layer.name}/${direction}: face has no usable texture, face skipped`);
+          continue;
+        }
+        const epsilon = directionEpsilon(direction);
+        const faceBox = {
+          from: [inflated.from[0] + epsilon, inflated.from[1] + epsilon, inflated.from[2] + epsilon],
+          to: [inflated.to[0] + epsilon, inflated.to[1] + epsilon, inflated.to[2] + epsilon]
+        };
+        const scan = enumerateVisibleTexels(
+          face,
+          texture,
+          options.alphaThreshold,
+          options.includeTransparent
+        );
+        warnings.push(...scan.warnings.map((warning) => `${layer.name}/${warning}`));
+        if (scan.cells.length === 0) {
+          continue;
+        }
+        visiblePixels += scan.cells.length;
+        const cols = scan.cells[0].cols;
+        const rows = scan.cells[0].rows;
+        const mask = /* @__PURE__ */ new Set();
+        for (const cell of scan.cells) {
+          mask.add(`${cell.col},${cell.row}`);
+        }
+        const solid = (col, row) => mask.has(`${col},${row}`);
+        const depth = layer.inflate + epsilon;
+        const planes = slabPlanes(direction, layer.from, layer.to, VOXEL_STANDOFF, depth);
+        const ctx = {
+          direction,
+          faceBox,
+          planes,
+          axes: faceAxes(direction, faceBox),
+          face,
+          textureKey: face.textureKey
+        };
+        for (const rect of greedyRects(cols, rows, solid)) {
+          const outer = rectQuad(ctx, rect, cols, rows, true);
+          if (outer) {
+            quads.push(outer);
+          }
+          const inner = rectQuad(ctx, rect, cols, rows, false);
+          if (inner) {
+            quads.push(inner);
+          }
+        }
+        if (depth > 1e-9) {
+          for (const run of wallRuns(cols, rows, solid)) {
+            quads.push(wallQuad(ctx, run.side, run.col, run.row, run.end, cols, rows));
+          }
+        }
+      }
+      const isEmpty = quads.length === 0;
+      if (isEmpty && !options.replaceEmptyLayer) {
+        return;
+      }
+      plans.push({
+        sourceKey: layer.key,
+        sourceName: layer.name,
+        origin: [...layer.origin],
+        voxels: [],
+        visiblePixelCount: visiblePixels,
+        visibility: layer.visibility,
+        source: layer,
+        mesh: { quads }
+      });
+    });
+    return { plans, warnings };
+  }
+
   // src/blockbench/modelRegenerator.ts
   function readRegenerationSource(group) {
     const metadata = group?.[GENERATED_SOURCE_PROPERTY];
@@ -782,13 +1115,20 @@
       }
       return !missing;
     });
-    const { plans, warnings: planWarnings } = buildVoxelPlans(
+    const meshMode = options.outputGeometry === "mesh";
+    const { plans, warnings: planWarnings } = (meshMode ? buildMeshPlans : buildVoxelPlans)(
       readable,
       textures,
       { ...options, replaceEmptyLayer: true }
     );
     warnings.push(...planWarnings);
-    return { snapshots, plans, warnings, voxelCount: countPlanVoxels(plans) };
+    return {
+      snapshots,
+      plans,
+      warnings,
+      voxelCount: meshMode ? plans.reduce((sum, plan) => sum + plan.visiblePixelCount, 0) : countPlanVoxels(plans),
+      quadCount: countPlanQuads(plans)
+    };
   }
   function buildRegenerationTargets(sources, plans) {
     const planByKey = new Map(plans.map((plan) => [plan.sourceKey, plan]));
@@ -800,27 +1140,47 @@
       return [{
         group: source.group,
         oldChildren: [...source.group.children ?? []],
-        voxels: plan.voxels
+        voxels: plan.voxels,
+        mesh: plan.mesh,
+        meshOrigin: plan.mesh ? [...plan.origin ?? [0, 0, 0]] : void 0,
+        meshRotation: plan.mesh ? [...plan.source?.rotation ?? [0, 0, 0]] : void 0
       }];
     });
   }
   async function applyRegenerations(sources, plans, options, host) {
-    const voxelCount = plans.reduce((sum, plan) => sum + plan.voxels.length, 0);
+    const voxelCount = plans.reduce(
+      (sum, plan) => sum + (plan.mesh ? plan.visiblePixelCount : plan.voxels.length),
+      0
+    );
     if (voxelCount > options.maxVoxels) {
       throw new VoxelLimitError(voxelCount, options.maxVoxels);
     }
     const targets = buildRegenerationTargets(sources, plans);
     if (targets.length === 0) {
-      return { replacedGroups: 0, removedCubes: 0, createdCubes: 0 };
+      return { replacedGroups: 0, removedCubes: 0, createdCubes: 0, createdMeshes: 0 };
     }
     const oldChildren = targets.flatMap((target) => [...target.oldChildren]);
     host.beginUndo({ sources: oldChildren, groups: [] });
     const created = [];
+    const meshes = [];
     let batch = 0;
     try {
       for (const target of targets) {
         for (const child of target.oldChildren) {
           host.remove(child);
+        }
+        if (target.mesh && target.mesh.quads.length > 0) {
+          const mesh = host.createMesh({
+            name: "px_mesh",
+            origin: [...target.meshOrigin ?? [0, 0, 0]],
+            rotation: [...target.meshRotation ?? [0, 0, 0]],
+            quads: target.mesh.quads
+          });
+          meshes.push(mesh);
+          created.push(mesh);
+          host.initElement(mesh);
+          host.adopt(mesh, target.group);
+          continue;
         }
         for (const spec of target.voxels) {
           const cube = host.createCube(spec);
@@ -840,7 +1200,8 @@
       return {
         replacedGroups: targets.length,
         removedCubes: oldChildren.length,
-        createdCubes: created.length
+        createdCubes: created.length - meshes.length,
+        createdMeshes: meshes.length
       };
     } catch (error) {
       if (host.rollback) {
@@ -862,6 +1223,9 @@
   function toTargetModel(value, fallback) {
     return value === "copy" || value === "current" ? value : fallback;
   }
+  function toOutputGeometry(value, fallback) {
+    return value === "mesh" || value === "cubes" ? value : fallback;
+  }
   function normalizeGeneratorPreferences(raw) {
     const source = asRecord(raw);
     return {
@@ -874,7 +1238,8 @@
         DEFAULT_OPTIONS.useUVToLocalWhenAvailable
       ),
       targetModel: toTargetModel(source.targetModel, DEFAULT_OPTIONS.targetModel),
-      includeTransparent: toBool(source.includeTransparent, DEFAULT_OPTIONS.includeTransparent)
+      includeTransparent: toBool(source.includeTransparent, DEFAULT_OPTIONS.includeTransparent),
+      outputGeometry: toOutputGeometry(source.outputGeometry, DEFAULT_OPTIONS.outputGeometry)
     };
   }
   function resolveGeneratorOptions(raw) {
@@ -925,7 +1290,13 @@
     "m3sl.form.replace_empty": "Replace fully transparent layers with empty groups",
     "m3sl.form.selected_only": "Only process selected layer cubes",
     "m3sl.form.auto_apply": "Generate automatically when a project loads",
+    "m3sl.form.mesh_mode": "Merge each skin layer into a single mesh (experimental)",
+    "m3sl.form.mesh_mode_warning": '\u26A0\uFE0F Mesh mode notes: meshes cannot be exported back to Minecraft (Java Edition and Bedrock Edition models only support cuboids) - they are meant for editing, rendering and generic exports (obj/gltf) inside Blockbench. The transparent-pixel workflows ("include transparent pixels" / "Clear Transparent Cubes") do not apply to meshes, and converting the project to another format removes mesh elements.',
+    "m3sl.form.mesh_mode_unavailable": "Mesh mode is unavailable in the current model format (Java Edition and Bedrock Edition formats, among others, do not support mesh elements).",
+    "m3sl.dialog.intro_mesh": "Found **%0** layer cube(s) with **%1** visible texel(s). Mesh mode merges them into **%2** quad(s) in one mesh per layer - the equivalent of a boolean union of the per-pixel cubes, with pixel-exact UVs.",
+    "m3sl.regenerate_dialog.intro_mesh": "Found **%0** generated layer group(s). Regenerating from the **current texture** creates **%1** quad(s) in merged mesh(es) and replaces the existing geometry; group poses are kept.",
     "m3sl.toast.generated": "Generated %0 cubes in %1 layer group(s) (%2s)",
+    "m3sl.toast.generated_mesh": "Generated %0 merged mesh(es) in %1 layer group(s) (%2s)",
     "m3sl.toast.warnings": "- %0 warning(s), see console",
     "m3sl.toast.no_layers": 'No "* Layer" cubes found - model left unchanged',
     "m3sl.toast.no_restorable_groups": "No generated 3D skin layer groups found - model left unchanged",
@@ -944,6 +1315,7 @@
     "m3sl.toast.no_transparent": "No transparent voxel cubes found",
     "m3sl.toast.wizard_created": "Created 3D skin model with %0 voxel cube(s) (%1s)",
     "m3sl.toast.regenerated": "Regenerated %0 voxel cube(s) in %1 group(s) (%2s)",
+    "m3sl.toast.regenerated_mesh": "Regenerated %0 merged mesh(es) in %1 group(s) (%2s)",
     "m3sl.toast.no_regeneratable": "No generated 3D skin layer groups found - model left unchanged",
     "m3sl.status.detected": '%0 skin layer cube(s) with %1 texels detected - use "Generate 3D Skin Layers" to voxelize'
   };
@@ -987,7 +1359,13 @@
     "m3sl.form.replace_empty": "\u7528\u7A7A\u7EC4\u66FF\u6362\u5B8C\u5168\u900F\u660E\u7684\u76AE\u80A4\u5C42",
     "m3sl.form.selected_only": "\u4EC5\u5904\u7406\u9009\u4E2D\u7684\u76AE\u80A4\u5C42\u7ACB\u65B9\u4F53",
     "m3sl.form.auto_apply": "\u6253\u5F00\u9879\u76EE\u65F6\u81EA\u52A8\u751F\u6210",
+    "m3sl.form.mesh_mode": "\u5C06\u6BCF\u4E2A\u76AE\u80A4\u5C42\u5408\u5E76\u4E3A\u5355\u4E2A\u7F51\u683C\uFF08\u5B9E\u9A8C\u6027\uFF09",
+    "m3sl.form.mesh_mode_warning": '\u26A0\uFE0F \u7F51\u683C\u6A21\u5F0F\u63D0\u793A\uFF1A\u7F51\u683C\u65E0\u6CD5\u5BFC\u51FA\u56DE Minecraft\uFF08Java \u7248\u4E0E\u57FA\u5CA9\u7248\u6A21\u578B\u53EA\u652F\u6301\u65B9\u5757\uFF09\uFF0C\u4EC5\u9002\u5408\u5728 Blockbench \u5185\u7F16\u8F91\u3001\u6E32\u67D3\u6216\u5BFC\u51FA\u901A\u7528\u683C\u5F0F\uFF08obj/gltf \u7B49\uFF09\u3002\u900F\u660E\u50CF\u7D20\u76F8\u5173\u6D41\u7A0B\uFF08"\u5305\u542B\u900F\u660E\u50CF\u7D20"/"\u6E05\u9664\u900F\u660E\u65B9\u5757"\uFF09\u4E0D\u9002\u7528\u4E8E\u7F51\u683C\uFF1B\u5C06\u9879\u76EE\u8F6C\u6362\u4E3A\u5176\u4ED6\u6A21\u578B\u683C\u5F0F\u65F6\uFF0C\u7F51\u683C\u5143\u7D20\u4F1A\u88AB\u79FB\u9664\u3002',
+    "m3sl.form.mesh_mode_unavailable": "\u7F51\u683C\u6A21\u5F0F\u5728\u5F53\u524D\u6A21\u578B\u683C\u5F0F\u4E0B\u4E0D\u53EF\u7528\uFF08Java \u7248\u3001\u57FA\u5CA9\u7248\u7B49\u5185\u7F6E\u683C\u5F0F\u4E0D\u652F\u6301\u7F51\u683C\u5143\u7D20\uFF09\u3002",
+    "m3sl.dialog.intro_mesh": "\u627E\u5230 **%0** \u4E2A\u76AE\u80A4\u5C42\u7ACB\u65B9\u4F53\uFF0C\u5171 **%1** \u4E2A\u53EF\u89C1\u50CF\u7D20\u3002\u7F51\u683C\u6A21\u5F0F\u4F1A\u628A\u5B83\u4EEC\u5408\u5E76\u4E3A **%2** \u4E2A\u56DB\u8FB9\u5F62\uFF08\u6BCF\u5C42\u4E00\u4E2A\u7F51\u683C\uFF09\uFF0C\u6548\u679C\u7B49\u4EF7\u4E8E\u9010\u50CF\u7D20\u65B9\u5757\u7684\u5E03\u5C14\u5408\u5E76\uFF08UV \u4FDD\u6301\u9010\u50CF\u7D20\u5BF9\u9F50\uFF09\u3002",
+    "m3sl.regenerate_dialog.intro_mesh": "\u627E\u5230 **%0** \u4E2A\u5DF2\u751F\u6210\u7684\u76AE\u80A4\u5C42\u5206\u7EC4\u3002\u6309**\u5F53\u524D\u7EB9\u7406**\u91CD\u65B0\u751F\u6210 **%1** \u4E2A\u56DB\u8FB9\u5F62\uFF08\u5408\u5E76\u7F51\u683C\uFF09\u5E76\u66FF\u6362\u73B0\u6709\u51E0\u4F55\uFF1B\u5206\u7EC4\u4E0A\u7684\u59FF\u6001\u4F1A\u4FDD\u7559\u3002",
     "m3sl.toast.generated": "\u5DF2\u751F\u6210 %0 \u4E2A\u65B9\u5757\uFF08%1 \u4E2A\u76AE\u80A4\u5C42\u7EC4\uFF09\uFF0C\u8017\u65F6 %2 \u79D2",
+    "m3sl.toast.generated_mesh": "\u5DF2\u751F\u6210 %0 \u4E2A\u5408\u5E76\u7F51\u683C\uFF08%1 \u4E2A\u76AE\u80A4\u5C42\u7EC4\uFF09\uFF0C\u8017\u65F6 %2 \u79D2",
     "m3sl.toast.warnings": "- %0 \u6761\u8B66\u544A\uFF0C\u8BE6\u89C1\u63A7\u5236\u53F0",
     "m3sl.toast.no_layers": '\u672A\u627E\u5230 "* Layer" \u7ACB\u65B9\u4F53 \u2014\u2014 \u6A21\u578B\u672A\u505A\u4EFB\u4F55\u4FEE\u6539',
     "m3sl.toast.no_restorable_groups": "\u672A\u627E\u5230\u53EF\u8FD8\u539F\u7684 3D \u76AE\u80A4\u5C42\u7EC4 \u2014\u2014 \u6A21\u578B\u672A\u505A\u4EFB\u4F55\u4FEE\u6539",
@@ -1006,6 +1384,7 @@
     "m3sl.toast.no_transparent": "\u6CA1\u6709\u9700\u8981\u6E05\u9664\u7684\u900F\u660E\u4F53\u7D20\u65B9\u5757",
     "m3sl.toast.wizard_created": "\u5DF2\u521B\u5EFA 3D \u76AE\u80A4\u6A21\u578B\uFF08%0 \u4E2A\u4F53\u7D20\u65B9\u5757\uFF0C\u8017\u65F6 %1 \u79D2\uFF09",
     "m3sl.toast.regenerated": "\u5DF2\u91CD\u65B0\u751F\u6210 %0 \u4E2A\u4F53\u7D20\u65B9\u5757\uFF08%1 \u4E2A\u5206\u7EC4\uFF0C\u8017\u65F6 %2 \u79D2\uFF09",
+    "m3sl.toast.regenerated_mesh": "\u5DF2\u91CD\u65B0\u751F\u6210 %0 \u4E2A\u5408\u5E76\u7F51\u683C\uFF08%1 \u4E2A\u5206\u7EC4\uFF0C\u8017\u65F6 %2 \u79D2\uFF09",
     "m3sl.toast.no_regeneratable": "\u672A\u627E\u5230\u53EF\u91CD\u65B0\u751F\u6210\u7684\u76AE\u80A4\u5C42\u5206\u7EC4 \u2014\u2014 \u6A21\u578B\u672A\u505A\u4EFB\u4F55\u4FEE\u6539",
     "m3sl.status.detected": '\u68C0\u6D4B\u5230 %0 \u4E2A\u76AE\u80A4\u5C42\u7ACB\u65B9\u4F53\uFF08%1 \u4E2A\u50CF\u7D20\uFF09\u2014\u2014 \u4F7F\u7528"\u751F\u6210 3D \u76AE\u80A4\u5C42"\u8FDB\u884C\u4F53\u7D20\u5316'
   };
@@ -1045,11 +1424,14 @@
     }
   }
   function showGenerationDialog(summary, options, onConfirm, onCancel) {
+    const gate = currentMeshModeGate();
+    const meshModeRequested = gate.available && options.outputGeometry === "mesh";
     const warningText = summary.warnings.length ? `
 
 ${t("m3sl.dialog.warnings_header")}
 - ${summary.warnings.slice(0, 5).join("\n- ")}` + (summary.warnings.length > 5 ? `
 - ${t("m3sl.dialog.warnings_more", [summary.warnings.length - 5])}` : "") : "";
+    const introText = (meshModeRequested && summary.quadCount !== void 0 ? t("m3sl.dialog.intro_mesh", [summary.layerCount, summary.voxelCount, summary.quadCount]) : t("m3sl.dialog.intro", [summary.layerCount, summary.voxelCount])) + warningText;
     new Dialog({
       id: `${PLUGIN_ID}.generate_dialog`,
       title: t("m3sl.dialog.title"),
@@ -1057,7 +1439,25 @@ ${t("m3sl.dialog.warnings_header")}
       form: {
         intro: {
           type: "info",
-          text: t("m3sl.dialog.intro", [summary.layerCount, summary.voxelCount]) + warningText
+          text: introText
+        },
+        meshMode: {
+          label: t("m3sl.form.mesh_mode"),
+          type: "checkbox",
+          style: "toggle_switch",
+          value: meshModeRequested,
+          condition: () => gate.available
+        },
+        meshModeWarning: {
+          type: "info",
+          text: t("m3sl.form.mesh_mode_warning"),
+          // 勾选网格模式时在其下方显示风险提示 / risk note below the toggle once enabled
+          condition: (result) => gate.available && result?.meshMode === true
+        },
+        meshModeUnavailable: {
+          type: "info",
+          text: t("m3sl.form.mesh_mode_unavailable"),
+          condition: () => !gate.available
         },
         preserveOriginal: {
           label: t("m3sl.form.preserve_original"),
@@ -1088,6 +1488,10 @@ ${t("m3sl.dialog.warnings_header")}
       onConfirm(formResult) {
         const raw = { ...options, ...formResult };
         raw.targetModel = formResult.useNewProject === true ? "copy" : "current";
+        raw.outputGeometry = gate.available && formResult.meshMode === true ? "mesh" : "cubes";
+        if (raw.outputGeometry === "mesh") {
+          raw.includeTransparent = false;
+        }
         onConfirm(resolveGeneratorOptions(raw));
       },
       onClose() {
@@ -1126,6 +1530,9 @@ ${t("m3sl.dialog.warnings_header")}
 
   // src/ui/regenerateDialog.ts
   function showRegenerateDialog(summary, options, onConfirm, onCancel) {
+    const gate = currentMeshModeGate();
+    const meshModeRequested = gate.available && options.outputGeometry === "mesh";
+    const introText = meshModeRequested && summary.quadCount !== void 0 ? t("m3sl.regenerate_dialog.intro_mesh", [summary.groupCount, summary.quadCount]) : t("m3sl.regenerate_dialog.intro", [summary.groupCount, summary.voxelCount]);
     new Dialog({
       id: `${PLUGIN_ID}.regenerate_dialog`,
       title: t("m3sl.regenerate_dialog.title"),
@@ -1133,16 +1540,40 @@ ${t("m3sl.dialog.warnings_header")}
       form: {
         intro: {
           type: "info",
-          text: t("m3sl.regenerate_dialog.intro", [summary.groupCount, summary.voxelCount])
+          text: introText
+        },
+        meshMode: {
+          label: t("m3sl.form.mesh_mode"),
+          type: "checkbox",
+          style: "toggle_switch",
+          value: meshModeRequested,
+          condition: () => gate.available
+        },
+        meshModeWarning: {
+          type: "info",
+          text: t("m3sl.form.mesh_mode_warning"),
+          condition: (result) => gate.available && result?.meshMode === true
+        },
+        meshModeUnavailable: {
+          type: "info",
+          text: t("m3sl.form.mesh_mode_unavailable"),
+          condition: () => !gate.available
         },
         includeTransparent: {
           label: t("m3sl.form.include_transparent"),
           type: "checkbox",
-          value: options.includeTransparent
+          value: options.includeTransparent,
+          // 网格模式不支持透明像素流程 / the transparent-pixel workflow has no mesh variant
+          condition: (result) => !(gate.available && result?.meshMode === true)
         }
       },
       onConfirm(formResult) {
-        onConfirm(resolveGeneratorOptions({ ...options, ...formResult }));
+        const raw = { ...options, ...formResult };
+        raw.outputGeometry = gate.available && formResult.meshMode === true ? "mesh" : "cubes";
+        if (raw.outputGeometry === "mesh") {
+          raw.includeTransparent = false;
+        }
+        onConfirm(resolveGeneratorOptions(raw));
       },
       onClose() {
         onCancel();
@@ -1222,8 +1653,10 @@ ${t("m3sl.dialog.warnings_header")}
   }
   function reportGenerationResult(result, note) {
     const seconds = (result.durationMs / 1e3).toFixed(2);
+    const meshCount = result.createdMeshes ?? 0;
+    const generatedText = meshCount > 0 ? t("m3sl.toast.generated_mesh", [meshCount, result.createdGroups, seconds]) : t("m3sl.toast.generated", [result.createdCubes, result.createdGroups, seconds]);
     toast(
-      t("m3sl.toast.generated", [result.createdCubes, result.createdGroups, seconds]) + (note ? " " + note : "") + (result.warnings.length ? " " + t("m3sl.toast.warnings", [result.warnings.length]) : ""),
+      generatedText + (note ? " " + note : "") + (result.warnings.length ? " " + t("m3sl.toast.warnings", [result.warnings.length]) : ""),
       "view_in_ar"
     );
     for (const warning of result.warnings) {
@@ -1238,8 +1671,10 @@ ${t("m3sl.dialog.warnings_header")}
   }
   function reportRegenerated(result) {
     const seconds = (result.durationMs / 1e3).toFixed(2);
+    const meshCount = result.createdMeshes ?? 0;
+    const regeneratedText = meshCount > 0 ? t("m3sl.toast.regenerated_mesh", [meshCount, result.replacedGroups, seconds]) : t("m3sl.toast.regenerated", [result.createdCubes, result.replacedGroups, seconds]);
     toast(
-      t("m3sl.toast.regenerated", [result.createdCubes, result.replacedGroups, seconds]) + (result.warnings.length ? " " + t("m3sl.toast.warnings", [result.warnings.length]) : ""),
+      regeneratedText + (result.warnings.length ? " " + t("m3sl.toast.warnings", [result.warnings.length]) : ""),
       "autorenew"
     );
     for (const warning of result.warnings) {
@@ -1432,7 +1867,7 @@ ${t("m3sl.dialog.warnings_header")}
       throw new VoxelLimitError(voxelCount, options.maxVoxels);
     }
     if (plans.length === 0) {
-      return { createdCubes: 0, createdGroups: 0, removedSources: 0 };
+      return { createdCubes: 0, createdMeshes: 0, createdGroups: 0, removedSources: 0 };
     }
     const sources = plans.map((plan) => resolveSource(plan.sourceKey));
     if (sources.some((source) => source === void 0)) {
@@ -1440,6 +1875,7 @@ ${t("m3sl.dialog.warnings_header")}
     }
     host.beginUndo({ sources, groups: [] });
     const created = [];
+    const meshes = [];
     const groups = [];
     let removedSources = 0;
     let batch = 0;
@@ -1457,6 +1893,18 @@ ${t("m3sl.dialog.warnings_header")}
         host.initElement(group);
         host.adopt(group, parent);
         host.placeBefore(group, source);
+        if (plan.mesh && plan.mesh.quads.length > 0) {
+          const mesh = host.createMesh({
+            name: "px_mesh",
+            origin: [...plan.origin],
+            rotation: [...plan.source.rotation],
+            quads: plan.mesh.quads
+          });
+          meshes.push(mesh);
+          created.push(mesh);
+          host.initElement(mesh);
+          host.adopt(mesh, group);
+        }
         for (const spec of plan.voxels) {
           const cube = host.createCube(spec);
           created.push(cube);
@@ -1480,7 +1928,12 @@ ${t("m3sl.dialog.warnings_header")}
       }
       host.updateView(created, groups);
       host.finishUndo("Generate 3D skin layers", { created, groups });
-      return { createdCubes: created.length, createdGroups: groups.length, removedSources };
+      return {
+        createdCubes: created.length - meshes.length,
+        createdMeshes: meshes.length,
+        createdGroups: groups.length,
+        removedSources
+      };
     } catch (error) {
       if (host.rollback) {
         host.rollback(created, groups, true);
@@ -1592,6 +2045,62 @@ ${t("m3sl.dialog.warnings_header")}
           box_uv: false,
           autouv: 0,
           faces: voxelFaces(spec)
+        });
+      },
+      /**
+       * 网格模式：把合并四边形壳写成一个 Blockbench Mesh 元素。顶点按位置
+       * 去重（相对 origin 存储），逐顶点 UV；四边形全部退化时跳过。
+       * Mesh mode: writes the merged quad shell as one Blockbench Mesh element.
+       * Vertices are deduplicated by position (stored relative to the origin)
+       * with per-vertex UVs; fully degenerate quads are skipped.
+       */
+      createMesh(spec) {
+        const vertices = {};
+        const faces = {};
+        const vertexKeyByPosition = /* @__PURE__ */ new Map();
+        let faceIndex = 0;
+        for (const quad of spec.quads) {
+          const faceKeys = [];
+          const uv = {};
+          quad.corners.forEach((corner, cornerIndex) => {
+            const positionKey = `${corner[0].toFixed(4)}|${corner[1].toFixed(4)}|${corner[2].toFixed(4)}`;
+            let vertexKey = vertexKeyByPosition.get(positionKey);
+            if (!vertexKey) {
+              vertexKey = `v${vertexKeyByPosition.size}`;
+              vertices[vertexKey] = [
+                corner[0] - spec.origin[0],
+                corner[1] - spec.origin[1],
+                corner[2] - spec.origin[2]
+              ];
+              vertexKeyByPosition.set(positionKey, vertexKey);
+            }
+            faceKeys.push(vertexKey);
+            uv[vertexKey] = [quad.uv[cornerIndex][0], quad.uv[cornerIndex][1]];
+          });
+          if (new Set(faceKeys).size < 4) {
+            continue;
+          }
+          const texture = resolveTextureByKey(quad.textureKey);
+          faces[`f${faceIndex++}`] = {
+            vertices: faceKeys,
+            uv,
+            texture: texture ? texture.uuid : false
+          };
+        }
+        if (faceIndex === 0) {
+          throw new Error(`Mesh plan for "${spec.name}" produced no usable quads`);
+        }
+        return new Mesh({
+          name: spec.name,
+          origin: [...spec.origin],
+          rotation: [...spec.rotation],
+          vertices,
+          faces,
+          visibility: true
+          // blockbench-types 的 MeshOptions 缺少 faces 字段；运行时 extend()
+          // 会按原样解析 faces（与 bbmodel 解析一致）
+          // blockbench-types omits `faces` from MeshOptions; the runtime extend()
+          // parses faces as-is (same as the bbmodel parse path)
         });
       },
       createCubeFromSnapshot(snapshot) {
@@ -1750,9 +2259,16 @@ ${t("m3sl.dialog.warnings_header")}
   // src/generate.ts
   function planFromSnapshots(snapshots, options) {
     const { textures, warnings: textureWarnings } = buildTextureMap(snapshots);
-    const { plans, warnings: planWarnings } = buildVoxelPlans([...snapshots], textures, options);
-    const warnings = [...textureWarnings, ...planWarnings];
-    return { snapshots: [...snapshots], plans, warnings, voxelCount: countPlanVoxels(plans) };
+    const meshMode = options.outputGeometry === "mesh";
+    const built = (meshMode ? buildMeshPlans : buildVoxelPlans)([...snapshots], textures, options);
+    const warnings = [...textureWarnings, ...built.warnings];
+    return {
+      snapshots: [...snapshots],
+      plans: built.plans,
+      warnings,
+      voxelCount: meshMode ? built.plans.reduce((sum, plan) => sum + plan.visiblePixelCount, 0) : countPlanVoxels(built.plans),
+      quadCount: countPlanQuads(built.plans)
+    };
   }
   function scanAndPlan(options) {
     return planFromSnapshots(collectLayerSnapshots(options), options);
@@ -1774,6 +2290,7 @@ ${t("m3sl.dialog.warnings_header")}
     );
     return {
       createdCubes: summary.createdCubes,
+      createdMeshes: summary.createdMeshes,
       createdGroups: summary.createdGroups,
       durationMs: performance.now() - started
     };
@@ -2051,6 +2568,7 @@ ${t("m3sl.dialog.warnings_header")}
       createGroup: call("createGroup"),
       createCube: call("createCube"),
       createCubeFromSnapshot: call("createCubeFromSnapshot"),
+      createMesh: call("createMesh"),
       initElement: call("initElement"),
       adopt: call("adopt"),
       placeBefore: call("placeBefore"),
@@ -2086,6 +2604,7 @@ ${t("m3sl.dialog.warnings_header")}
       sourceCount: 0,
       plannedCubes: 0,
       createdCubes: 0,
+      createdMeshes: 0,
       createdGroups: 0,
       removedCubes: 0,
       restoredCubes: 0,
@@ -2124,6 +2643,12 @@ ${t("m3sl.dialog.warnings_header")}
   function resolveOptions(raw) {
     return resolveGeneratorOptions(raw ?? {});
   }
+  function enforceMeshGate(options) {
+    if (options.outputGeometry === "mesh" && !currentMeshModeGate().available) {
+      return { ...options, outputGeometry: "cubes" };
+    }
+    return options;
+  }
   function copyToTarget(context, suffix) {
     context.assertActive();
     duplicateCurrentProjectAsCopy(blockbenchDuplicateHost, suffix);
@@ -2148,7 +2673,7 @@ ${t("m3sl.dialog.warnings_header")}
         const context = createContext(lease);
         context.bindActiveProject();
         const started = performance.now();
-        let options = resolveOptions(input.options);
+        let options = enforceMeshGate(resolveOptions(input.options));
         let outcome = scanAndPlan(options);
         if (outcome.snapshots.length === 0) {
           if (input.auto) {
@@ -2173,13 +2698,14 @@ ${t("m3sl.dialog.warnings_header")}
             groupCount: outcome.snapshots.length,
             cubeCount: outcome.snapshots.length,
             voxelCount: outcome.voxelCount,
+            quadCount: outcome.quadCount,
             warnings: outcome.warnings
           }, options), lease.signal);
           context.assertActive();
           if (!confirmed) {
             return makeResult("generate", lease, context, { status: "cancelled" });
           }
-          options = normalizeConfirmed(confirmed);
+          options = enforceMeshGate(normalizeConfirmed(confirmed));
         }
         context.assertActive();
         outcome = scanAndPlan(options);
@@ -2205,6 +2731,7 @@ ${t("m3sl.dialog.warnings_header")}
         );
         return makeResult("generate", lease, context, {
           createdCubes: applied.createdCubes,
+          createdMeshes: applied.createdMeshes,
           createdGroups: applied.createdGroups,
           sourceCount: outcome.snapshots.length,
           plannedCubes: outcome.voxelCount,
@@ -2264,7 +2791,7 @@ ${t("m3sl.dialog.warnings_header")}
         const context = createContext(lease);
         context.bindActiveProject();
         const started = performance.now();
-        let options = resolveOptions({ ...input.options, includeTransparent: input.includeTransparent ?? input.options?.includeTransparent });
+        let options = enforceMeshGate(resolveOptions({ ...input.options, includeTransparent: input.includeTransparent ?? input.options?.includeTransparent }));
         const sources = collectRegenerationSources();
         if (!sources.length) {
           throw new SkinOperationError("NO_TARGETS", "No generated layers are available to regenerate.");
@@ -2276,13 +2803,14 @@ ${t("m3sl.dialog.warnings_header")}
             groupCount: sources.length,
             cubeCount: 0,
             voxelCount: outcome.voxelCount,
+            quadCount: outcome.quadCount,
             warnings: outcome.warnings
           }, options), lease.signal);
           context.assertActive();
           if (!confirmed) {
             return makeResult("regenerate", lease, context, { status: "cancelled" });
           }
-          options = normalizeConfirmed({ ...confirmed, includeTransparent: input.includeTransparent ?? confirmed.includeTransparent });
+          options = enforceMeshGate(normalizeConfirmed({ ...confirmed, includeTransparent: input.includeTransparent ?? confirmed.includeTransparent }));
           outcome = planRegenerations(sources, options);
           checkPlan(outcome, options);
         }
@@ -2295,6 +2823,7 @@ ${t("m3sl.dialog.warnings_header")}
         );
         return makeResult("regenerate", lease, context, {
           createdCubes: summary.createdCubes,
+          createdMeshes: summary.createdMeshes,
           removedCubes: summary.removedCubes,
           replacedGroups: summary.replacedGroups,
           sourceCount: sources.length,
@@ -2475,6 +3004,11 @@ ${t("m3sl.dialog.warnings_header")}
       optional_box_uv: true,
       uv_rotation: true,
       animation_mode: true,
+      // 网格模式需要：没有该开关的格式在转换格式时会删除全部 Mesh 元素，
+      // 且网格编辑工具不可用（Blockbench format.ts convertTo）
+      // Required by mesh mode: formats without this flag drop every Mesh element
+      // on format conversion and keep the mesh tools hidden
+      meshes: true,
       new: () => {
         openWizard();
         return true;
@@ -2805,7 +3339,13 @@ ${t("m3sl.dialog.warnings_header")}
       return;
     }
     reportGenerationResult(
-      { createdCubes: result.createdCubes, createdGroups: result.createdGroups, durationMs: result.durationMs, warnings: result.warnings },
+      {
+        createdCubes: result.createdCubes,
+        createdMeshes: result.createdMeshes,
+        createdGroups: result.createdGroups,
+        durationMs: result.durationMs,
+        warnings: result.warnings
+      },
       result.copiedProject ? t("m3sl.toast.copied_note") : void 0
     );
   }
@@ -2946,7 +3486,7 @@ ${t("m3sl.dialog.warnings_header")}
     author: "600_liang",
     icon: "view_in_ar",
     description: 'Convert Minecraft skin outer layers ("xxx Layer" cubes) into per-pixel voxel cubes. Every visible texel becomes one cube whose six faces map to that pixel; the layer cube is replaced by a same-named group in one reversible undo step. Generated groups can also be restored to their original single cubes.',
-    version: "0.5.1",
+    version: "0.7.0",
     min_version: "5.0.0",
     // 注册了格式的插件必须先于任何项目加载完成：web 端插件文件按 URL 异步
     // 下载，不等加载完用户就可能打开皮肤文件，格式会回落到 free

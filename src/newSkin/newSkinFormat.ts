@@ -117,6 +117,11 @@ export function registerNewSkinFormat(): void {
     optional_box_uv: true,
     uv_rotation: true,
     animation_mode: true,
+    // 网格模式需要：没有该开关的格式在转换格式时会删除全部 Mesh 元素，
+    // 且网格编辑工具不可用（Blockbench format.ts convertTo）
+    // Required by mesh mode: formats without this flag drop every Mesh element
+    // on format conversion and keep the mesh tools hidden
+    meshes: true,
     new: () => {
       openWizard();
       return true;

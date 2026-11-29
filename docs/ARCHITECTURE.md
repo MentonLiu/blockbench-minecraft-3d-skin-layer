@@ -42,17 +42,47 @@ src/
 Cube.all --collectLayerSnapshots--> LayerSnapshot[]
 Texture.all --textureToPixelSource--> PixelSource (one getImageData per texture)
                                         │
-              buildVoxelPlans(snapshot, textures, options)
+          buildVoxelPlans | buildMeshPlans (snapshot, textures, options)
                                         │ pure, no mutation
                                   LayerPlan[] (+ warnings)
                                         │ preflight: count <= maxVoxels
               applyPlans(plans, options, WriterHost, sources)
                                         │ one Undo transaction
-                    groups + voxel cubes + targeted Canvas.updateView
+            groups + voxel cubes | one mesh per layer + targeted Canvas.updateView
 ```
 
 Everything up to `applyPlans` is pure and runs under `vitest` in Node. The only
 Blockbench-coupled code is `blockbench/` + `ui/` + entry points.
+
+## Mesh mode
+
+Optional (`outputGeometry: 'mesh'` preference, off by default). Instead of one
+cube per visible texel, `geometry/meshPlanner.ts` emits one Mesh element per
+layer whose surface equals the boolean union of the per-texel slabs. Because
+the voxels are axis-aligned on the texel grid, the union is computed exactly
+without a CSG library:
+
+- interior faces between adjacent texels are culled;
+- coplanar adjacent texels merge into larger quads (greedy rectangle
+  decomposition);
+- one-texel-wide walls remain along region boundaries, merged along their run.
+
+Per-vertex UVs use the same affine mapping as `sampleCell` (face rotation and
+reversed UV rects included), so merged quads stay pixel-exact: outer/inner
+quads sample the texel covering each point, walls expand to the full texel
+column of the adjacent cell. Winding is derived from the desired normal, not
+per-direction tables. Zero-depth slabs (`inflate: 0` north face) keep a single
+surface instead of z-fighting planes.
+
+Mesh mode is gated by the format's `meshes` flag (`domain/formatGates.ts` +
+`blockbench/compatibility.ts#currentMeshModeGate`): Java Edition, Bedrock
+Edition and the built-in skin formats ship without it, so the dialog hides the
+toggle there and shows an unavailable note instead, and
+`skinOperations.enforceMeshGate` falls a persisted `mesh` preference back to
+cubes. The `m3sl_3d_skin` format enables `meshes: true` — required because
+Blockbench drops every Mesh element on format conversion for formats without
+the flag. Golden quad counts per fixture are pinned in
+`tests/integration/meshPlans.test.ts`.
 
 ## The WriterHost seam
 

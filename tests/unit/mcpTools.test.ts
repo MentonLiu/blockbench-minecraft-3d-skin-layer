@@ -256,6 +256,7 @@ describe('MCP tool registration', () => {
       sourceCount: 1,
       plannedCubes: 3,
       createdCubes: 3,
+      createdMeshes: 0,
       createdGroups: 1,
       removedCubes: 0,
       restoredCubes: 0,

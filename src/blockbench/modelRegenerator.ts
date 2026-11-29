@@ -1,7 +1,8 @@
 import { GENERATED_SOURCE_PROPERTY } from '../domain/constants';
 import { VoxelLimitError } from '../domain/types';
-import type { GeneratedLayerMetadata, GeneratorOptions, LayerPlan, LayerSnapshot, VoxelSpec } from '../domain/types';
+import type { GeneratedLayerMetadata, GeneratorOptions, LayerPlan, LayerSnapshot, MeshPlan, VoxelSpec } from '../domain/types';
 import { buildVoxelPlans, countPlanVoxels } from '../geometry/voxelPlanner';
+import { buildMeshPlans, countPlanQuads } from '../geometry/meshPlanner';
 import { buildTextureMap } from './compatibility';
 import type { WriterHost } from './modelWriter';
 
@@ -17,12 +18,18 @@ export interface RegenerationTarget {
   /** 事务开始时该分组的全部子方块 / All of the group's children at transaction start. */
   oldChildren: readonly unknown[];
   voxels: readonly VoxelSpec[];
+  /** 网格模式：替代 voxels 的合并壳 / Mesh mode: merged shell replacing voxels. */
+  mesh?: MeshPlan;
+  /** 网格元素的枢轴与旋转（与体素模式复制自源层一致）/ Pivot and rotation for the mesh element (copied from the source layer like voxel mode). */
+  meshOrigin?: [number, number, number];
+  meshRotation?: [number, number, number];
 }
 
 export interface RegenerationSummary {
   replacedGroups: number;
   removedCubes: number;
   createdCubes: number;
+  createdMeshes: number;
 }
 
 /**
@@ -83,13 +90,22 @@ export function planRegenerations(
     }
     return !missing;
   });
-  const { plans, warnings: planWarnings } = buildVoxelPlans(
+  const meshMode = options.outputGeometry === 'mesh';
+  const { plans, warnings: planWarnings } = (meshMode ? buildMeshPlans : buildVoxelPlans)(
     readable,
     textures,
     { ...options, replaceEmptyLayer: true },
   );
   warnings.push(...planWarnings);
-  return { snapshots, plans, warnings, voxelCount: countPlanVoxels(plans) };
+  return {
+    snapshots,
+    plans,
+    warnings,
+    voxelCount: meshMode
+      ? plans.reduce((sum, plan) => sum + plan.visiblePixelCount, 0)
+      : countPlanVoxels(plans),
+    quadCount: countPlanQuads(plans),
+  };
 }
 
 /**
@@ -113,6 +129,9 @@ export function buildRegenerationTargets(
       group: source.group,
       oldChildren: [...((source.group as { children?: unknown[] }).children ?? [])],
       voxels: plan.voxels,
+      mesh: plan.mesh,
+      meshOrigin: plan.mesh ? [...(plan.origin ?? [0, 0, 0])] : undefined,
+      meshRotation: plan.mesh ? [...(plan.source?.rotation ?? [0, 0, 0])] : undefined,
     }];
   });
 }
@@ -133,24 +152,41 @@ export async function applyRegenerations(
   options: { maxVoxels: number; batchSize: number },
   host: WriterHost,
 ): Promise<RegenerationSummary> {
-  const voxelCount = plans.reduce((sum, plan) => sum + plan.voxels.length, 0);
+  const voxelCount = plans.reduce(
+    (sum, plan) => sum + (plan.mesh ? plan.visiblePixelCount : plan.voxels.length),
+    0,
+  );
   if (voxelCount > options.maxVoxels) {
     throw new VoxelLimitError(voxelCount, options.maxVoxels);
   }
   const targets = buildRegenerationTargets(sources, plans);
   if (targets.length === 0) {
-    return { replacedGroups: 0, removedCubes: 0, createdCubes: 0 };
+    return { replacedGroups: 0, removedCubes: 0, createdCubes: 0, createdMeshes: 0 };
   }
 
   const oldChildren = targets.flatMap(target => [...target.oldChildren]);
 
   host.beginUndo({ sources: oldChildren, groups: [] });
   const created: unknown[] = [];
+  const meshes: unknown[] = [];
   let batch = 0;
   try {
     for (const target of targets) {
       for (const child of target.oldChildren) {
         host.remove(child);
+      }
+      if (target.mesh && target.mesh.quads.length > 0) {
+        const mesh = host.createMesh({
+          name: 'px_mesh',
+          origin: [...(target.meshOrigin ?? [0, 0, 0])],
+          rotation: [...(target.meshRotation ?? [0, 0, 0])],
+          quads: target.mesh.quads,
+        });
+        meshes.push(mesh);
+        created.push(mesh);
+        host.initElement(mesh);
+        host.adopt(mesh, target.group);
+        continue;
       }
       for (const spec of target.voxels) {
         const cube = host.createCube(spec);
@@ -170,7 +206,8 @@ export async function applyRegenerations(
     return {
       replacedGroups: targets.length,
       removedCubes: oldChildren.length,
-      createdCubes: created.length,
+      createdCubes: created.length - meshes.length,
+      createdMeshes: meshes.length,
     };
   } catch (error) {
     if (host.rollback) {

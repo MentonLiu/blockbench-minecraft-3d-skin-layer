@@ -32,8 +32,12 @@ export interface ReportedResult extends GenerationResult {
 
 export function reportGenerationResult(result: ReportedResult, note?: string): void {
   const seconds = (result.durationMs / 1000).toFixed(2);
+  const meshCount = result.createdMeshes ?? 0;
+  const generatedText = meshCount > 0
+    ? t('m3sl.toast.generated_mesh', [meshCount, result.createdGroups, seconds])
+    : t('m3sl.toast.generated', [result.createdCubes, result.createdGroups, seconds]);
   toast(
-    t('m3sl.toast.generated', [result.createdCubes, result.createdGroups, seconds]) +
+    generatedText +
       (note ? ' ' + note : '') +
       (result.warnings.length ? ' ' + t('m3sl.toast.warnings', [result.warnings.length]) : ''),
     'view_in_ar',
@@ -54,14 +58,20 @@ export function reportNoRegeneratable(): void {
 export interface RegeneratedSummary {
   replacedGroups: number;
   createdCubes: number;
+  /** 网格模式创建的合并网格数 / Merged meshes created in mesh mode. */
+  createdMeshes?: number;
   durationMs: number;
   warnings: readonly string[];
 }
 
 export function reportRegenerated(result: RegeneratedSummary): void {
   const seconds = (result.durationMs / 1000).toFixed(2);
+  const meshCount = result.createdMeshes ?? 0;
+  const regeneratedText = meshCount > 0
+    ? t('m3sl.toast.regenerated_mesh', [meshCount, result.replacedGroups, seconds])
+    : t('m3sl.toast.regenerated', [result.createdCubes, result.replacedGroups, seconds]);
   toast(
-    t('m3sl.toast.regenerated', [result.createdCubes, result.replacedGroups, seconds]) +
+    regeneratedText +
       (result.warnings.length ? ' ' + t('m3sl.toast.warnings', [result.warnings.length]) : ''),
     'autorenew',
   );

@@ -1,5 +1,5 @@
 import { VoxelLimitError } from '../domain/types';
-import type { GeneratedLayerMetadata, LayerPlan, LayerSnapshot, VoxelSpec } from '../domain/types';
+import type { GeneratedLayerMetadata, LayerPlan, LayerSnapshot, MeshQuadSpec, VoxelSpec, Vec3 } from '../domain/types';
 import { countPlanVoxels } from '../geometry/voxelPlanner';
 
 export interface GroupSpec {
@@ -7,6 +7,14 @@ export interface GroupSpec {
   origin: [number, number, number];
   visibility: boolean;
   restoreData?: GeneratedLayerMetadata;
+}
+
+/** 网格元素规格：四边形为绝对模型坐标（未旋转空间），写入时平移到 origin 相对 / Mesh element spec: quads in absolute (unrotated) coordinates, shifted relative to origin on write. */
+export interface MeshElementSpec {
+  name: string;
+  origin: Vec3;
+  rotation: Vec3;
+  quads: readonly MeshQuadSpec[];
 }
 
 export interface UndoAspects {
@@ -44,6 +52,8 @@ export interface WriterHost {
   createGroup(spec: GroupSpec): unknown;
   createCube(spec: VoxelSpec): unknown;
   createCubeFromSnapshot(snapshot: LayerSnapshot): unknown;
+  /** 网格模式：把合并四边形壳写成单个 Mesh 元素 / Mesh mode: writes the merged quad shell as one Mesh element. */
+  createMesh(spec: MeshElementSpec): unknown;
   /** 向大纲根注册元素 / Registers the element with the outliner root. */
   initElement(element: unknown): void;
   /** 重挂载元素的父级；null 表示大纲根 / Reparents the element; null means root. */
@@ -70,6 +80,7 @@ export interface ApplyOptions {
 
 export interface ApplySummary {
   createdCubes: number;
+  createdMeshes: number;
   createdGroups: number;
   removedSources: number;
 }
@@ -93,7 +104,7 @@ export async function applyPlans(
     throw new VoxelLimitError(voxelCount, options.maxVoxels);
   }
   if (plans.length === 0) {
-    return { createdCubes: 0, createdGroups: 0, removedSources: 0 };
+    return { createdCubes: 0, createdMeshes: 0, createdGroups: 0, removedSources: 0 };
   }
 
   const sources = plans.map(plan => resolveSource(plan.sourceKey));
@@ -103,6 +114,7 @@ export async function applyPlans(
 
   host.beginUndo({ sources, groups: [] });
   const created: unknown[] = [];
+  const meshes: unknown[] = [];
   const groups: unknown[] = [];
   let removedSources = 0;
   let batch = 0;
@@ -122,6 +134,21 @@ export async function applyPlans(
       host.initElement(group);
       host.adopt(group, parent);
       host.placeBefore(group, source);
+
+      if (plan.mesh && plan.mesh.quads.length > 0) {
+        // 网格模式：每层一个 Mesh 元素（单个元素无需分批让出 UI）
+        // Mesh mode: one Mesh element per layer (no UI yielding needed)
+        const mesh = host.createMesh({
+          name: 'px_mesh',
+          origin: [...plan.origin],
+          rotation: [...plan.source.rotation],
+          quads: plan.mesh.quads,
+        });
+        meshes.push(mesh);
+        created.push(mesh);
+        host.initElement(mesh);
+        host.adopt(mesh, group);
+      }
 
       for (const spec of plan.voxels) {
         const cube = host.createCube(spec);
@@ -148,7 +175,12 @@ export async function applyPlans(
 
     host.updateView(created, groups);
     host.finishUndo('Generate 3D skin layers', { created, groups });
-    return { createdCubes: created.length, createdGroups: groups.length, removedSources };
+    return {
+      createdCubes: created.length - meshes.length,
+      createdMeshes: meshes.length,
+      createdGroups: groups.length,
+      removedSources,
+    };
   } catch (error) {
     if (host.rollback) {
       host.rollback(created, groups, true);

@@ -87,7 +87,13 @@ function reportGeneration(result: SkinOperationResult): void {
     return;
   }
   reportGenerationResult(
-    { createdCubes: result.createdCubes, createdGroups: result.createdGroups, durationMs: result.durationMs, warnings: result.warnings },
+    {
+      createdCubes: result.createdCubes,
+      createdMeshes: result.createdMeshes,
+      createdGroups: result.createdGroups,
+      durationMs: result.durationMs,
+      warnings: result.warnings,
+    },
     result.copiedProject ? t('m3sl.toast.copied_note') : undefined,
   );
 }

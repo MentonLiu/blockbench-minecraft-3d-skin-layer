@@ -25,6 +25,7 @@ export function bindWriterHost(host: WriterHost, context: ProjectOperationContex
     createGroup: call('createGroup'),
     createCube: call('createCube'),
     createCubeFromSnapshot: call('createCubeFromSnapshot'),
+    createMesh: call('createMesh'),
     initElement: call('initElement'),
     adopt: call('adopt'),
     placeBefore: call('placeBefore'),

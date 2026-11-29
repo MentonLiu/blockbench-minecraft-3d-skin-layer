@@ -38,6 +38,16 @@ export interface GeneratorOptions {
    * Default false: texels at or below the alpha threshold are skipped.
    */
   includeTransparent: boolean;
+  /**
+   * 输出几何：'cubes' 每个可见像素一个方块（默认）；'mesh' 把每个皮肤层的
+   * 可见像素薄壳合并为单个网格元素（等价于布尔并集，UV 逐像素保持）。
+   * 仅在支持网格元素的模型格式下生效（见 formatGates）。
+   * Output geometry: 'cubes' creates one cube per visible pixel (default);
+   * 'mesh' merges each layer's visible texel shell into a single mesh element
+   * (equivalent to a boolean union, with per-texel UVs preserved). Only takes
+   * effect in formats that support mesh elements (see formatGates).
+   */
+  outputGeometry: 'cubes' | 'mesh';
 }
 
 /** 可由用户调整并持久化的选项，不包含固定工程参数。 */
@@ -124,6 +134,23 @@ export interface LayerPlan {
   visibility: boolean;
   /** 用于写入可还原元数据 / Original source data persisted on the generated group. */
   source: LayerSnapshot;
+  /** 网格模式：合并后的四边形壳，替代 voxels / Mesh mode: merged quad shell replacing voxels. */
+  mesh?: MeshPlan;
+}
+
+/** 网格四边形的逐顶点 UV / Per-vertex UV of a mesh quad. */
+export type Vec2 = [number, number];
+
+/** 一个合并四边形：四个角点的绝对模型坐标（未旋转空间）与逐角 UV / One merged quad: four absolute corners (unrotated space) plus per-corner UV. */
+export interface MeshQuadSpec {
+  corners: [Vec3, Vec3, Vec3, Vec3];
+  uv: [Vec2, Vec2, Vec2, Vec2];
+  textureKey: string;
+}
+
+/** 单个皮肤层的合并网格壳 / The merged mesh shell of one skin layer. */
+export interface MeshPlan {
+  quads: MeshQuadSpec[];
 }
 
 /** 生成组上保存的原始层数据 / Original layer data persisted on a generated group. */
@@ -142,6 +169,8 @@ export class VoxelLimitError extends Error {
 
 export interface GenerationResult {
   createdCubes: number;
+  /** 网格模式下创建的网格元素数；体素模式省略 / Mesh elements created in mesh mode; omitted in voxel mode. */
+  createdMeshes?: number;
   createdGroups: number;
   durationMs: number;
 }

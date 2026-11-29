@@ -58,7 +58,19 @@ export const en = {
   'm3sl.form.selected_only': 'Only process selected layer cubes',
   'm3sl.form.auto_apply': 'Generate automatically when a project loads',
 
+  'm3sl.form.mesh_mode': 'Merge each skin layer into a single mesh (experimental)',
+  'm3sl.form.mesh_mode_warning':
+    '⚠️ Mesh mode notes: meshes cannot be exported back to Minecraft (Java Edition and Bedrock Edition models only support cuboids) - they are meant for editing, rendering and generic exports (obj/gltf) inside Blockbench. The transparent-pixel workflows ("include transparent pixels" / "Clear Transparent Cubes") do not apply to meshes, and converting the project to another format removes mesh elements.',
+  'm3sl.form.mesh_mode_unavailable':
+    'Mesh mode is unavailable in the current model format (Java Edition and Bedrock Edition formats, among others, do not support mesh elements).',
+
+  'm3sl.dialog.intro_mesh':
+    'Found **%0** layer cube(s) with **%1** visible texel(s). Mesh mode merges them into **%2** quad(s) in one mesh per layer - the equivalent of a boolean union of the per-pixel cubes, with pixel-exact UVs.',
+  'm3sl.regenerate_dialog.intro_mesh':
+    'Found **%0** generated layer group(s). Regenerating from the **current texture** creates **%1** quad(s) in merged mesh(es) and replaces the existing geometry; group poses are kept.',
+
   'm3sl.toast.generated': 'Generated %0 cubes in %1 layer group(s) (%2s)',
+  'm3sl.toast.generated_mesh': 'Generated %0 merged mesh(es) in %1 layer group(s) (%2s)',
   'm3sl.toast.warnings': '- %0 warning(s), see console',
   'm3sl.toast.no_layers': 'No "* Layer" cubes found - model left unchanged',
   'm3sl.toast.no_restorable_groups': 'No generated 3D skin layer groups found - model left unchanged',
@@ -78,6 +90,7 @@ export const en = {
   'm3sl.toast.no_transparent': 'No transparent voxel cubes found',
   'm3sl.toast.wizard_created': 'Created 3D skin model with %0 voxel cube(s) (%1s)',
   'm3sl.toast.regenerated': 'Regenerated %0 voxel cube(s) in %1 group(s) (%2s)',
+  'm3sl.toast.regenerated_mesh': 'Regenerated %0 merged mesh(es) in %1 group(s) (%2s)',
   'm3sl.toast.no_regeneratable': 'No generated 3D skin layer groups found - model left unchanged',
 
   'm3sl.status.detected':
@@ -135,7 +148,19 @@ export const zh: Partial<Record<TranslationKey, string>> = {
   'm3sl.form.selected_only': '仅处理选中的皮肤层立方体',
   'm3sl.form.auto_apply': '打开项目时自动生成',
 
+  'm3sl.form.mesh_mode': '将每个皮肤层合并为单个网格（实验性）',
+  'm3sl.form.mesh_mode_warning':
+    '⚠️ 网格模式提示：网格无法导出回 Minecraft（Java 版与基岩版模型只支持方块），仅适合在 Blockbench 内编辑、渲染或导出通用格式（obj/gltf 等）。透明像素相关流程（"包含透明像素"/"清除透明方块"）不适用于网格；将项目转换为其他模型格式时，网格元素会被移除。',
+  'm3sl.form.mesh_mode_unavailable':
+    '网格模式在当前模型格式下不可用（Java 版、基岩版等内置格式不支持网格元素）。',
+
+  'm3sl.dialog.intro_mesh':
+    '找到 **%0** 个皮肤层立方体，共 **%1** 个可见像素。网格模式会把它们合并为 **%2** 个四边形（每层一个网格），效果等价于逐像素方块的布尔合并（UV 保持逐像素对齐）。',
+  'm3sl.regenerate_dialog.intro_mesh':
+    '找到 **%0** 个已生成的皮肤层分组。按**当前纹理**重新生成 **%1** 个四边形（合并网格）并替换现有几何；分组上的姿态会保留。',
+
   'm3sl.toast.generated': '已生成 %0 个方块（%1 个皮肤层组），耗时 %2 秒',
+  'm3sl.toast.generated_mesh': '已生成 %0 个合并网格（%1 个皮肤层组），耗时 %2 秒',
   'm3sl.toast.warnings': '- %0 条警告，详见控制台',
   'm3sl.toast.no_layers': '未找到 "* Layer" 立方体 —— 模型未做任何修改',
   'm3sl.toast.no_restorable_groups': '未找到可还原的 3D 皮肤层组 —— 模型未做任何修改',
@@ -154,6 +179,7 @@ export const zh: Partial<Record<TranslationKey, string>> = {
   'm3sl.toast.no_transparent': '没有需要清除的透明体素方块',
   'm3sl.toast.wizard_created': '已创建 3D 皮肤模型（%0 个体素方块，耗时 %1 秒）',
   'm3sl.toast.regenerated': '已重新生成 %0 个体素方块（%1 个分组，耗时 %2 秒）',
+  'm3sl.toast.regenerated_mesh': '已重新生成 %0 个合并网格（%1 个分组，耗时 %2 秒）',
   'm3sl.toast.no_regeneratable': '未找到可重新生成的皮肤层分组 —— 模型未做任何修改',
 
   'm3sl.status.detected': '检测到 %0 个皮肤层立方体（%1 个像素）—— 使用"生成 3D 皮肤层"进行体素化',

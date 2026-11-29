@@ -14,6 +14,8 @@ import type {
   UVRect,
   Vec3,
 } from '../domain/types';
+import { meshModeGate } from '../domain/formatGates';
+import type { MeshModeGate } from '../domain/formatGates';
 import { findLayerCubes } from '../scan/layerScanner';
 import type { GeneratorOptions } from '../domain/types';
 import type { RestoreCandidate } from './modelRestorer';
@@ -493,6 +495,22 @@ export function isEditMode(): boolean {
 /** 是否有已打开的项目 / Whether a project is open. */
 export function hasOpenProject(): boolean {
   return typeof Project !== 'undefined' && !!Project;
+}
+
+/**
+ * 当前项目格式的网格模式门控。判定依据是格式的 `meshes` 开关：Java 版与
+ * 基岩版等内置格式都没有开启它（Java/基岩版模型、内置皮肤格式），网格模式
+ * 在这些格式下一律停用；没有活动项目时同样视为不可用。
+ * Mesh mode gate for the active project's format, driven by the format's
+ * `meshes` flag: the built-in Java Edition and Bedrock Edition formats (and
+ * the built-in skin format) ship without it, so mesh mode stays off there.
+ * Without an active project it reports unavailable too.
+ */
+export function currentMeshModeGate(): MeshModeGate {
+  if (typeof Format === 'undefined' || !Format) {
+    return { available: false, reason: 'format-no-mesh' };
+  }
+  return meshModeGate((Format as unknown as { meshes?: boolean }).meshes);
 }
 
 export type ProjectListener = () => void;

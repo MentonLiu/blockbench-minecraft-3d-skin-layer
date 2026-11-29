@@ -4,7 +4,12 @@ import { VoxelLimitError } from '../domain/types';
 import type { GeneratorOptions, GeneratorPreferences } from '../domain/types';
 import { applyOutcome, scanAndPlan } from '../generate';
 import type { ScanOutcome } from '../generate';
-import { collectRestoreCandidates, hasOpenProject, isEditMode } from '../blockbench/compatibility';
+import {
+  collectRestoreCandidates,
+  currentMeshModeGate,
+  hasOpenProject,
+  isEditMode,
+} from '../blockbench/compatibility';
 import { applyRestores } from '../blockbench/modelRestorer';
 import { blockbenchDuplicateHost, duplicateCurrentProjectAsCopy } from '../blockbench/projectDuplicate';
 import { clearTransparentCubes } from '../blockbench/transparentCleaner';
@@ -30,6 +35,8 @@ export interface SkinOperationResult {
   sourceCount: number;
   plannedCubes: number;
   createdCubes: number;
+  /** 网格模式创建的合并网格数 / Merged meshes created in mesh mode. */
+  createdMeshes: number;
   createdGroups: number;
   removedCubes: number;
   restoredCubes: number;
@@ -45,6 +52,8 @@ export interface OperationPreview {
   groupCount: number;
   cubeCount: number;
   voxelCount: number;
+  /** 网格模式预览：合并后的四边形总数 / Mesh-mode preview: total merged quad count. */
+  quadCount?: number;
   warnings: string[];
 }
 
@@ -89,6 +98,7 @@ function makeResult(
     sourceCount: 0,
     plannedCubes: 0,
     createdCubes: 0,
+    createdMeshes: 0,
     createdGroups: 0,
     removedCubes: 0,
     restoredCubes: 0,
@@ -134,6 +144,20 @@ function resolveOptions(raw?: unknown): GeneratorOptions {
   return resolveGeneratorOptions(raw ?? {});
 }
 
+/**
+ * 强制网格模式回落：当前格式的 `meshes` 门控不可用（Java 版、基岩版等）
+ * 时一律退回体素模式，避免持久化偏好把网格元素写进不支持的格式。
+ * Falls mesh mode back to cubes when the current format's `meshes` gate is
+ * unavailable (Java Edition, Bedrock Edition, ...), so a persisted preference
+ * never writes mesh elements into a format that cannot hold them.
+ */
+function enforceMeshGate(options: GeneratorOptions): GeneratorOptions {
+  if (options.outputGeometry === 'mesh' && !currentMeshModeGate().available) {
+    return { ...options, outputGeometry: 'cubes' };
+  }
+  return options;
+}
+
 function copyToTarget(context: ProjectOperationContext, suffix: string): void {
   context.assertActive();
   duplicateCurrentProjectAsCopy(blockbenchDuplicateHost, suffix);
@@ -168,7 +192,7 @@ export class SkinOperations {
       const context = createContext(lease);
       context.bindActiveProject();
       const started = performance.now();
-      let options = resolveOptions(input.options);
+      let options = enforceMeshGate(resolveOptions(input.options));
       let outcome = scanAndPlan(options);
       if (outcome.snapshots.length === 0) {
         if (input.auto) {
@@ -195,13 +219,14 @@ export class SkinOperations {
           groupCount: outcome.snapshots.length,
           cubeCount: outcome.snapshots.length,
           voxelCount: outcome.voxelCount,
+          quadCount: outcome.quadCount,
           warnings: outcome.warnings,
         }, options), lease.signal);
         context.assertActive();
         if (!confirmed) {
           return makeResult('generate', lease, context, { status: 'cancelled' });
         }
-        options = normalizeConfirmed(confirmed);
+        options = enforceMeshGate(normalizeConfirmed(confirmed));
       }
 
       // Dialogs may take time; re-scan the bound project before copying or writing.
@@ -229,6 +254,7 @@ export class SkinOperations {
       );
       return makeResult('generate', lease, context, {
         createdCubes: applied.createdCubes,
+        createdMeshes: applied.createdMeshes,
         createdGroups: applied.createdGroups,
         sourceCount: outcome.snapshots.length,
         plannedCubes: outcome.voxelCount,
@@ -299,7 +325,7 @@ export class SkinOperations {
       const context = createContext(lease);
       context.bindActiveProject();
       const started = performance.now();
-      let options = resolveOptions({ ...input.options, includeTransparent: input.includeTransparent ?? input.options?.includeTransparent });
+      let options = enforceMeshGate(resolveOptions({ ...input.options, includeTransparent: input.includeTransparent ?? input.options?.includeTransparent }));
       const sources = collectRegenerationSources();
       if (!sources.length) {
         throw new SkinOperationError('NO_TARGETS', 'No generated layers are available to regenerate.');
@@ -311,13 +337,14 @@ export class SkinOperations {
           groupCount: sources.length,
           cubeCount: 0,
           voxelCount: outcome.voxelCount,
+          quadCount: outcome.quadCount,
           warnings: outcome.warnings,
         }, options), lease.signal);
         context.assertActive();
         if (!confirmed) {
           return makeResult('regenerate', lease, context, { status: 'cancelled' });
         }
-        options = normalizeConfirmed({ ...confirmed, includeTransparent: input.includeTransparent ?? confirmed.includeTransparent });
+        options = enforceMeshGate(normalizeConfirmed({ ...confirmed, includeTransparent: input.includeTransparent ?? confirmed.includeTransparent }));
         outcome = planRegenerations(sources, options);
         checkPlan(outcome, options);
       }
@@ -330,6 +357,7 @@ export class SkinOperations {
       );
       return makeResult('regenerate', lease, context, {
         createdCubes: summary.createdCubes,
+        createdMeshes: summary.createdMeshes,
         removedCubes: summary.removedCubes,
         replacedGroups: summary.replacedGroups,
         sourceCount: sources.length,

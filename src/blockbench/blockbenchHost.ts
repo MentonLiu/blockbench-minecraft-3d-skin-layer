@@ -2,7 +2,7 @@ import { FACE_DIRECTIONS } from '../domain/constants';
 import { GENERATED_SOURCE_PROPERTY } from '../domain/constants';
 import type { GeneratedLayerMetadata, LayerSnapshot, UVRect, VoxelSpec } from '../domain/types';
 import { resolveTextureByKey } from './compatibility';
-import type { GroupSpec, WriterHost } from './modelWriter';
+import type { GroupSpec, MeshElementSpec, WriterHost } from './modelWriter';
 import { blockbenchUndo, createUndoTransaction } from './undoTransaction';
 import type { UndoTransaction } from './undoTransaction';
 import { suppressAutoScanDuring } from './projectDuplicate';
@@ -88,6 +88,67 @@ function createBlockbenchHost(undo: UndoTransaction): WriterHost {
         autouv: 0,
         faces: voxelFaces(spec),
       });
+    },
+
+    /**
+     * 网格模式：把合并四边形壳写成一个 Blockbench Mesh 元素。顶点按位置
+     * 去重（相对 origin 存储），逐顶点 UV；四边形全部退化时跳过。
+     * Mesh mode: writes the merged quad shell as one Blockbench Mesh element.
+     * Vertices are deduplicated by position (stored relative to the origin)
+     * with per-vertex UVs; fully degenerate quads are skipped.
+     */
+    createMesh(spec: MeshElementSpec) {
+      const vertices: Record<string, [number, number, number]> = {};
+      const faces: Record<string, {
+        vertices: string[];
+        uv: Record<string, [number, number]>;
+        texture: string | false;
+      }> = {};
+      const vertexKeyByPosition = new Map<string, string>();
+      let faceIndex = 0;
+      for (const quad of spec.quads) {
+        const faceKeys: string[] = [];
+        const uv: Record<string, [number, number]> = {};
+        quad.corners.forEach((corner, cornerIndex) => {
+          const positionKey = `${corner[0].toFixed(4)}|${corner[1].toFixed(4)}|${corner[2].toFixed(4)}`;
+          let vertexKey = vertexKeyByPosition.get(positionKey);
+          if (!vertexKey) {
+            vertexKey = `v${vertexKeyByPosition.size}`;
+            vertices[vertexKey] = [
+              corner[0] - spec.origin[0],
+              corner[1] - spec.origin[1],
+              corner[2] - spec.origin[2],
+            ];
+            vertexKeyByPosition.set(positionKey, vertexKey);
+          }
+          faceKeys.push(vertexKey);
+          uv[vertexKey] = [quad.uv[cornerIndex][0], quad.uv[cornerIndex][1]];
+        });
+        if (new Set(faceKeys).size < 4) {
+          continue;
+        }
+        const texture = resolveTextureByKey(quad.textureKey);
+        faces[`f${faceIndex++}`] = {
+          vertices: faceKeys,
+          uv,
+          texture: texture ? texture.uuid : false,
+        };
+      }
+      if (faceIndex === 0) {
+        throw new Error(`Mesh plan for "${spec.name}" produced no usable quads`);
+      }
+      return new Mesh({
+        name: spec.name,
+        origin: [...spec.origin],
+        rotation: [...spec.rotation],
+        vertices,
+        faces,
+        visibility: true,
+        // blockbench-types 的 MeshOptions 缺少 faces 字段；运行时 extend()
+        // 会按原样解析 faces（与 bbmodel 解析一致）
+        // blockbench-types omits `faces` from MeshOptions; the runtime extend()
+        // parses faces as-is (same as the bbmodel parse path)
+      } as Partial<MeshOptions> & { faces: typeof faces });
     },
 
     createCubeFromSnapshot(snapshot: LayerSnapshot) {
