@@ -13,6 +13,7 @@ function makeHost(overrides: Partial<WriterHost> = {}): WriterHost {
     createGroup: () => ({}),
     createCube: () => ({}),
     createCubeFromSnapshot: () => ({}),
+    createMesh: () => ({}),
     initElement: noop,
     adopt: noop,
     placeBefore: noop,

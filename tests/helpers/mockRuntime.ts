@@ -1,10 +1,10 @@
 import { findLayerCubes } from '../../src/scan/layerScanner';
 import type { GeneratedLayerMetadata, LayerSnapshot, VoxelSpec } from '../../src/domain/types';
-import type { CommitAspects, UndoAspects, WriterHost } from '../../src/blockbench/modelWriter';
+import type { CommitAspects, MeshElementSpec, UndoAspects, WriterHost } from '../../src/blockbench/modelWriter';
 import type { GroupSpec } from '../../src/blockbench/modelWriter';
 
 export interface MockNode {
-  kind: 'group' | 'cube';
+  kind: 'group' | 'cube' | 'mesh';
   uuid: string;
   name: string;
   origin: [number, number, number];
@@ -13,6 +13,7 @@ export interface MockNode {
   parent: MockNode | null;
   children: MockNode[];
   spec?: VoxelSpec;
+  meshSpec?: MeshElementSpec;
   hidden?: boolean;
   restoreData?: GeneratedLayerMetadata;
 }
@@ -46,6 +47,7 @@ export class MockRuntime implements WriterHost {
   rollbackCount = 0;
   yieldCount = 0;
   createdCubes = 0;
+  createdMeshes = 0;
   createdGroups = 0;
   removedCount = 0;
   failCubeCreationAfter = Number.POSITIVE_INFINITY;
@@ -120,6 +122,23 @@ export class MockRuntime implements WriterHost {
       parent: null,
       children: [],
       spec,
+    };
+    this.registry.set(uuid, node);
+    return node;
+  }
+
+  createMesh(spec: MeshElementSpec): MockNode {
+    const uuid = `mesh-${this.createdMeshes++}`;
+    const node: MockNode = {
+      kind: 'mesh',
+      uuid,
+      name: spec.name,
+      origin: [...spec.origin],
+      rotation: [...spec.rotation],
+      visibility: true,
+      parent: null,
+      children: [],
+      meshSpec: spec,
     };
     this.registry.set(uuid, node);
     return node;
@@ -261,6 +280,21 @@ export class MockRuntime implements WriterHost {
     const walk = (nodes: MockNode[]) => {
       for (const node of nodes) {
         if (node.kind === 'cube') {
+          out.push(node);
+        } else {
+          walk(node.children);
+        }
+      }
+    };
+    walk(this.root);
+    return out;
+  }
+
+  meshes(): MockNode[] {
+    const out: MockNode[] = [];
+    const walk = (nodes: MockNode[]) => {
+      for (const node of nodes) {
+        if (node.kind === 'mesh') {
           out.push(node);
         } else {
           walk(node.children);
