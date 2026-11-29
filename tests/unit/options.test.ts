@@ -36,6 +36,15 @@ describe('resolveGeneratorOptions', () => {
     });
   });
 
+  it('keeps a valid output geometry selection and rejects unknown values', () => {
+    expect(resolveGeneratorOptions({ outputGeometry: 'mesh' }).outputGeometry).toBe('mesh');
+    expect(resolveGeneratorOptions({ outputGeometry: 'cubes' }).outputGeometry).toBe('cubes');
+    expect(resolveGeneratorOptions({ outputGeometry: 'voxels' }).outputGeometry).toBe(
+      DEFAULT_OPTIONS.outputGeometry,
+    );
+    expect(resolveGeneratorOptions({}).outputGeometry).toBe('cubes');
+  });
+
   it('migrates legacy stored values on read without dropping preferences', () => {
     const values = new Map([[STORAGE_KEY, JSON.stringify({
       alphaThreshold: '128',

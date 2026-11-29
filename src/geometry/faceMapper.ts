@@ -46,7 +46,7 @@ export function insetBox(box: Box, epsilon: number): Box {
  *   up:    U: x = lerp(from.x, to.x), V: z = lerp(from.z, to.z), plane y = to.y
  *   down:  U: x = lerp(from.x, to.x), V: z = lerp(to.z, from.z), plane y = from.y
  */
-function facePoint(direction: FaceDirection, box: Box, mx: number, my: number): Vec3 {
+export function facePoint(direction: FaceDirection, box: Box, mx: number, my: number): Vec3 {
   const f = box.from;
   const t = box.to;
   const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
