@@ -7,6 +7,7 @@ A Blockbench plugin that turns Minecraft skins into true 3D voxel models: every 
 ## Features
 
 - **One pixel, one cube** — all six faces of every voxel map to the same source pixel, and the shell thickness matches the layer inflate, so the voxel shell reproduces the original layer contour.
+- **Experimental mesh mode** — optionally merge each skin layer into a single mesh, equivalent to a boolean union of the per-pixel cubes with pixel-exact UVs. Off by default; unavailable in Java/Bedrock formats because Minecraft cannot consume mesh geometry.
 - **Paint-first workflow** — the *3D Skin Model* format on the start screen / File > New opens a wizard (template, texture size, optional name & identifier) and hands you a fully voxelized model, transparent pixels included, ready to paint on.
 - **Fully reversible** — generated groups store the complete source cube; restore rebuilds the original model exactly, even after saving and reopening.
 - **Resolution-independent** — texel grids derive from texture size vs. UV space; 64×64, 128×128 and custom layouts all work without a hard-coded atlas.
