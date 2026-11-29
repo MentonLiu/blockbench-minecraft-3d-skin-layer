@@ -4,6 +4,37 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com) and the
 versioning follows [SemVer 2.0.0](https://semver.org).
 
+## [0.7.0] - 2026-11-29
+
+### Added
+
+- Optional **mesh mode** (off by default): the generate and regenerate dialogs
+  offer a toggle that merges each skin layer into a single mesh element - the
+  exact boolean union of the per-pixel voxel shells, computed without a CSG
+  library by culling interior faces between adjacent texels and merging coplanar
+  adjacent texels into larger quads (greedy rectangle decomposition). Per-vertex
+  UVs keep the texture mapping pixel-exact (face rotation and reversed UV rects
+  included), quad winding derives from the surface normal, and zero-depth slabs
+  keep a single surface instead of z-fighting planes. On the 64px reference skin
+  the 618 visible texels compress into 636 quads (the voxel shell renders 3,708
+  faces); restore and regeneration keep working on mesh layers.
+- Format gating for mesh mode: the toggle only appears in formats that support
+  mesh elements (the plugin's 3D Skin Model format and Blockbench's free
+  format). Java Edition, Bedrock Edition and the built-in skin formats hide the
+  toggle behind an unavailable note, and a persisted mesh preference falls back
+  to voxel cubes in those formats.
+- A bilingual risk note below the toggle once enabled: meshes cannot be
+  exported back to Minecraft, the transparent-pixel workflows do not apply to
+  meshes, and converting the project to another format removes mesh elements.
+- Golden quad counts per fixture are pinned by regression tests (root template:
+  636 quads from 618 texels; joint template: 726).
+
+### Changed
+
+- The `m3sl_3d_skin` format registers with `meshes: true`, so mesh elements
+  survive format conversion and Blockbench's mesh editing tools are available.
+- Generation results and toasts distinguish merged meshes from voxel cubes.
+
 ## [0.5.1] - 2026-10-15
 
 ### Fixed

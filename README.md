@@ -65,12 +65,24 @@ Both dialogs offer a **Use a new model project** checkbox at the bottom: check i
 - One full cube per non-transparent texel, all six faces mapped to that pixel.
 - Replaces each `... Layer` cube with a same-named group at the original parent/sibling position, in one atomic undo step. The run aborts above the cube limit before touching anything.
 - Idempotent: generated groups are never re-processed. On project load the plugin scans for layer cubes; it only auto-generates if **Generate automatically when a project loads** is enabled.
+- The dialog offers an optional **Merge each skin layer into a single mesh (experimental)** toggle — see below.
 
 ### Regenerate Cubes
 
 - Re-scans the current texture and rebuilds every generated group in place. Groups (and anything you posed on them) are kept; only the voxel cubes are replaced. Use it after repainting instead of undoing.
 - The dialog has an **Include transparent pixels** checkbox to voxelize every grid cell.
 - Layers with missing or unreadable textures are kept unchanged and reported as warnings.
+
+### Mesh mode (experimental)
+
+Both the generate and regenerate dialogs offer a **Merge each skin layer into a single mesh** toggle. When enabled, each layer becomes one mesh element whose surface is the exact boolean union of the per-pixel voxel shells — interior faces between adjacent texels are culled and coplanar adjacent texels merge into larger quads, with pixel-exact UVs throughout. On the 64px reference skin the 618 visible texels compress into 636 quads (the voxel shell renders 3,708 faces). Restore and regenerate keep working on mesh layers; the preference is remembered across sessions.
+
+Availability and risks:
+
+- The toggle only appears in formats that support mesh elements (the plugin's **3D Skin Model** format and Blockbench's free format). Java Edition, Bedrock Edition and the built-in skin formats show an unavailable note instead, and a persisted mesh preference falls back to voxel cubes in those formats.
+- A risk note appears below the toggle once enabled: **meshes cannot be exported back to Minecraft** (Java and Bedrock models only support cuboids) — mesh mode is meant for editing, rendering and generic exports (obj/gltf) inside Blockbench.
+- The transparent-pixel workflows ("include transparent pixels" / "Clear Transparent Cubes") do not apply to meshes; mesh mode always skips transparent pixels at planning time.
+- Converting the project to another format removes mesh elements (Blockbench behavior for formats without mesh support).
 
 ### Restore 3D Skin Layers
 
